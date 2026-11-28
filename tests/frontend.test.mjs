@@ -31,13 +31,18 @@ test('persists and restores independent tab histories', () => {
   globalThis.localStorage = memoryStorage();
   const first = makeTab('/home/user');
   first.history.push('/home/user/Documents');
+  first.path = '/home/user/Documents';
   first.historyIndex = 1;
   const second = makeTab('/tmp');
+  second.history.push('/tmp/child');
+  second.historyIndex = 0;
   saveTabs([first, second], second.id);
   const restored = restoreTabs('/fallback');
   assert.equal(restored.tabs.length, 2);
   assert.equal(restored.tabs[0].history[1], '/home/user/Documents');
+  assert.equal(restored.tabs[0].historyIndex, 1);
   assert.equal(restored.tabs[1].path, '/tmp');
+  assert.equal(restored.tabs[1].historyIndex, 0);
   assert.equal(restored.activeTabId, restored.tabs[1].id);
   delete globalThis.localStorage;
 });
