@@ -46,3 +46,16 @@ test('persists and restores independent tab histories', () => {
   assert.equal(restored.activeTabId, restored.tabs[1].id);
   delete globalThis.localStorage;
 });
+
+test('restores a valid active tab when the saved index is malformed', () => {
+  globalThis.localStorage = memoryStorage();
+  for (const activeIndex of [-1, 0.5]) {
+    localStorage.setItem('filesea.session.v2', JSON.stringify({
+      activeIndex,
+      tabs: [{ path: '/first' }, { path: '/second' }],
+    }));
+    const restored = restoreTabs('/fallback');
+    assert.equal(restored.activeTabId, restored.tabs[0].id);
+  }
+  delete globalThis.localStorage;
+});

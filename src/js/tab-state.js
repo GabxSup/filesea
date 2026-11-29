@@ -35,7 +35,13 @@ export function restoreTabs(fallbackPath = '') {
             )),
           };
         });
-      if (tabs.length) return { tabs, activeTabId: tabs[Math.min(Number(saved.activeIndex) || 0, tabs.length - 1)].id };
+      if (tabs.length) {
+        const savedActiveIndex = Number(saved.activeIndex);
+        const activeIndex = Number.isInteger(savedActiveIndex)
+          ? Math.max(0, Math.min(savedActiveIndex, tabs.length - 1))
+          : 0;
+        return { tabs, activeTabId: tabs[activeIndex].id };
+      }
     }
   } catch (_) { /* Una sesión inválida no impide iniciar. */ }
   const tab = makeTab(fallbackPath);
