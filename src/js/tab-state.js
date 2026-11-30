@@ -18,28 +18,31 @@ export function restoreTabs(fallbackPath = '') {
   try {
     const saved = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
     if (saved && Array.isArray(saved.tabs) && saved.tabs.length) {
-      const tabs = saved.tabs
-        .filter(tab => typeof tab.path === 'string')
-        .slice(0, 12)
-        .map(tab => {
-          const history = Array.isArray(tab.history) ? tab.history.filter(path => typeof path === 'string') : [];
-          const path = tab.path || fallbackPath;
-          if (!history.includes(path)) history.push(path);
-          const savedHistoryIndex = Number(tab.historyIndex);
-          return {
-            ...makeTab(path, tab.title || path.split('/').filter(Boolean).pop() || 'Inicio'),
-            history,
-            historyIndex: Math.max(0, Math.min(
-              Number.isFinite(savedHistoryIndex) ? savedHistoryIndex : history.length - 1,
-              history.length - 1,
-            )),
-          };
-        });
+      const validTabs = saved.tabs
+        .map((tab, index) => ({ tab, index }))
+        .filter(({ tab }) => typeof tab.path === 'string')
+        .slice(0, 12);
+      const tabs = validTabs.map(({ tab }) => {
+        const history = Array.isArray(tab.history) ? tab.history.filter(path => typeof path === 'string') : [];
+        const path = tab.path || fallbackPath;
+        if (!history.includes(path)) history.push(path);
+        const savedHistoryIndex = Number(tab.historyIndex);
+        return {
+          ...makeTab(path, tab.title || path.split('/').filter(Boolean).pop() || 'Inicio'),
+          history,
+          historyIndex: Math.max(0, Math.min(
+            Number.isFinite(savedHistoryIndex) ? savedHistoryIndex : history.length - 1,
+            history.length - 1,
+          )),
+        };
+      });
       if (tabs.length) {
         const savedActiveIndex = Number(saved.activeIndex);
-        const activeIndex = Number.isInteger(savedActiveIndex)
-          ? Math.max(0, Math.min(savedActiveIndex, tabs.length - 1))
+        const savedTabIndex = Number.isInteger(savedActiveIndex)
+          ? Math.max(0, Math.min(savedActiveIndex, saved.tabs.length - 1))
           : 0;
+        const restoredActiveIndex = validTabs.findIndex(({ index }) => index === savedTabIndex);
+        const activeIndex = restoredActiveIndex >= 0 ? restoredActiveIndex : 0;
         return { tabs, activeTabId: tabs[activeIndex].id };
       }
     }

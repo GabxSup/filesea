@@ -59,3 +59,15 @@ test('restores a valid active tab when the saved index is malformed', () => {
   }
   delete globalThis.localStorage;
 });
+
+test('preserves the active tab index when invalid saved tabs are filtered out', () => {
+  globalThis.localStorage = memoryStorage();
+  localStorage.setItem('filesea.session.v2', JSON.stringify({
+    activeIndex: 1,
+    tabs: [{ path: 42 }, { path: '/first' }, { path: '/second' }],
+  }));
+  const restored = restoreTabs('/fallback');
+  assert.equal(restored.tabs[0].path, '/first');
+  assert.equal(restored.activeTabId, restored.tabs[0].id);
+  delete globalThis.localStorage;
+});
