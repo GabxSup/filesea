@@ -71,3 +71,20 @@ test('preserves the active tab index when invalid saved tabs are filtered out', 
   assert.equal(restored.activeTabId, restored.tabs[0].id);
   delete globalThis.localStorage;
 });
+
+test('keeps restored tab history aligned with its current path after invalid entries', () => {
+  globalThis.localStorage = memoryStorage();
+  localStorage.setItem('filesea.session.v2', JSON.stringify({
+    activeIndex: 0,
+    tabs: [{
+      path: '/current',
+      history: ['/first', null, '/second'],
+      historyIndex: 1,
+    }],
+  }));
+  const restored = restoreTabs('/fallback');
+  const [tab] = restored.tabs;
+  assert.equal(tab.history[tab.historyIndex], tab.path);
+  assert.equal(tab.path, '/current');
+  delete globalThis.localStorage;
+});

@@ -27,13 +27,14 @@ export function restoreTabs(fallbackPath = '') {
         const path = tab.path || fallbackPath;
         if (!history.includes(path)) history.push(path);
         const savedHistoryIndex = Number(tab.historyIndex);
+        const historyIndex = Math.max(0, Math.min(
+          Number.isFinite(savedHistoryIndex) ? savedHistoryIndex : history.length - 1,
+          history.length - 1,
+        ));
         return {
           ...makeTab(path, tab.title || path.split('/').filter(Boolean).pop() || 'Inicio'),
           history,
-          historyIndex: Math.max(0, Math.min(
-            Number.isFinite(savedHistoryIndex) ? savedHistoryIndex : history.length - 1,
-            history.length - 1,
-          )),
+          historyIndex: history[historyIndex] === path ? historyIndex : history.lastIndexOf(path),
         };
       });
       if (tabs.length) {
