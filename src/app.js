@@ -23,7 +23,7 @@ const state = {
   showHidden: false, viewMode: localStorage.getItem('filesea.view') || 'list',
   sortBy: 'name', sortAsc: true, clipboard: null, favorites: [], places: [], volumes: [],
   modalAction: null, modalTarget: null, modalParent: null, ctxTarget: null,
-  searchTimer: null, searchRequest: 0, toastTimer: null, addressEditing: false,
+  searchTimer: null, searchRequest: 0, navigationRequest: 0, toastTimer: null, addressEditing: false,
 };
 
 const activeTab = () => state.tabs.find(tab => tab.id === state.activeTabId) || state.tabs[0];
@@ -54,11 +54,13 @@ async function navigate(path, { push = true, preserveSearch = false } = {}) {
   if (!path) return;
   const tab = activeTab();
   if (!tab) return;
+  const request = ++state.navigationRequest;
   showLoading(true);
   clearError();
   el.empty.hidden = true;
   try {
     const result = await invoke('list_directory', { path, showHidden: state.showHidden });
+    if (request !== state.navigationRequest || tab !== activeTab()) return false;
     const previousPath = tab.path;
     tab.path = result.path;
     tab.title = tabTitle(result.path);
@@ -84,12 +86,13 @@ async function navigate(path, { push = true, preserveSearch = false } = {}) {
     if (rerunSearch) searchRecursively();
     return true;
   } catch (err) {
+    if (request !== state.navigationRequest || tab !== activeTab()) return false;
     showError(errorText(err));
     el.container.replaceChildren();
     el.statusPath.textContent = path;
     return false;
   } finally {
-    showLoading(false);
+    if (request === state.navigationRequest) showLoading(false);
   }
 }
 
