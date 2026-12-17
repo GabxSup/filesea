@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { computeBatchName } from '../src/js/batch-rename.js';
 import { escapeHtml, fileIcon, formatDate, formatSize, isPreviewable } from '../src/js/format.js';
 import { makeTab, restoreTabs, saveTabs } from '../src/js/tab-state.js';
 
@@ -87,4 +88,22 @@ test('keeps restored tab history aligned with its current path after invalid ent
   assert.equal(tab.history[tab.historyIndex], tab.path);
   assert.equal(tab.path, '/current');
   delete globalThis.localStorage;
+});
+
+test('computes batch rename previews preserving extensions and numbering', () => {
+  const entry = { name: 'foto vacaciones.jpg', is_dir: false };
+  const renamed = computeBatchName(entry, 0, 12, {
+    find: ' ',
+    replace: '-',
+    prefix: '2026-',
+    suffix: '-ok',
+    numbering: true,
+  });
+  assert.equal(renamed, '2026-foto-vacaciones-ok-01.jpg');
+
+  const folder = { name: 'Proyecto', is_dir: true };
+  assert.equal(
+    computeBatchName(folder, 1, 2, { find: '^Pro', replace: 'App', useRegex: true }),
+    'Appyecto',
+  );
 });

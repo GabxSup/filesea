@@ -27,6 +27,8 @@
         <button class="search-clear" id="searchClear" title="Limpiar búsqueda" aria-label="Limpiar búsqueda"><svg viewBox="0 0 24 24"><path d="m18 6-12 12M6 6l12 12"/></svg></button>
       </div>
       <button class="tb-btn scope-btn" id="btnSearchScope" title="Incluir subcarpetas" aria-label="Alternar búsqueda en subcarpetas" aria-pressed="false">↳</button>
+      <button class="tb-btn scope-btn" id="btnSpotlight" title="Búsqueda rápida con Spotlight (macOS)" aria-label="Alternar búsqueda Spotlight" aria-pressed="false">✦</button>
+      <button class="tb-btn" id="btnCmdPalette" title="Paleta de comandos (⌘/Ctrl+K)" aria-label="Paleta de comandos">⌘K</button>
       <div class="view-toggle" role="group" aria-label="Modo de vista">
         <button class="tb-btn view-btn active" id="viewList" title="Lista (⌘/Ctrl+1)" aria-label="Vista de lista" data-view="list"><svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3" cy="6" r="1"/><circle cx="3" cy="12" r="1"/><circle cx="3" cy="18" r="1"/></svg></button>
         <button class="tb-btn view-btn" id="viewGrid" title="Iconos (⌘/Ctrl+2)" aria-label="Vista de iconos" data-view="grid"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button>
@@ -60,7 +62,9 @@
   <div class="context-menu" id="contextMenu" hidden role="menu">
     <ul>
       <li class="ctx-item" data-action="open" role="menuitem">Abrir</li>
+      <li class="ctx-item" data-action="open-package" role="menuitem">Mostrar contenido del paquete</li>
       <li class="ctx-item" data-action="preview" role="menuitem">Vista previa</li>
+      <li class="ctx-item" data-action="quick-look" role="menuitem">Quick Look (⌘Y)</li>
       <li class="ctx-item" data-action="reveal" role="menuitem">Mostrar en el gestor de archivos</li>
       <li class="ctx-item" data-action="open-terminal" role="menuitem">Abrir terminal aquí</li>
       <li class="ctx-separator"></li>
@@ -102,6 +106,32 @@
     <div class="preview-modal" role="dialog" aria-modal="true" aria-labelledby="previewTitle">
       <div class="preview-header"><h2 id="previewTitle"></h2><button class="tb-btn" id="previewClose" aria-label="Cerrar vista previa">×</button></div>
       <div class="preview-content" id="previewContent"></div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="batchRenameOverlay" hidden>
+    <div class="modal modal--wide batch-modal" role="dialog" aria-modal="true" aria-labelledby="batchTitle">
+      <h2 class="modal-title" id="batchTitle">Renombrado masivo</h2>
+      <p class="modal-description" id="batchSubtitle">Configura los cambios y revisa la vista previa antes de aplicar.</p>
+      <div class="batch-fields">
+        <label class="batch-field"><span>Buscar</span><input class="modal-input" id="batchFind" type="text" placeholder="Texto o patrón" spellcheck="false" /></label>
+        <label class="batch-field"><span>Reemplazar por</span><input class="modal-input" id="batchReplace" type="text" placeholder="Nuevo texto" spellcheck="false" /></label>
+        <label class="batch-field"><span>Prefijo</span><input class="modal-input" id="batchPrefix" type="text" placeholder="Ej. 2026-" spellcheck="false" /></label>
+        <label class="batch-field"><span>Sufijo (antes de ext.)</span><input class="modal-input" id="batchSuffix" type="text" placeholder="Ej. -final" spellcheck="false" /></label>
+      </div>
+      <div class="batch-options">
+        <label class="batch-check"><input type="checkbox" id="batchRegex" /> Usar expresión regular</label>
+        <label class="batch-check"><input type="checkbox" id="batchNumbering" /> Numerar (01, 02…)</label>
+      </div>
+      <ul class="batch-preview" id="batchPreview"></ul>
+      <div class="modal-actions"><button class="btn-secondary" id="batchCancel">Cancelar</button><button class="btn-primary" id="batchConfirm">Aplicar</button></div>
+    </div>
+  </div>
+
+  <div class="modal-overlay cmd-overlay" id="cmdOverlay" hidden>
+    <div class="cmd-modal" role="dialog" aria-modal="true" aria-label="Paleta de comandos">
+      <input class="cmd-input" id="cmdInput" type="text" placeholder="Escribe un comando o carpeta…" autocomplete="off" spellcheck="false" />
+      <ul class="cmd-list" id="cmdList" role="listbox"></ul>
     </div>
   </div>
 

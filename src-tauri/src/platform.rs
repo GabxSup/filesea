@@ -1,4 +1,5 @@
-use crate::models::Place;
+use crate::filesystem::entry_from_path;
+use crate::models::{FileEntry, Place};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -59,23 +60,32 @@ pub fn get_places() -> Vec<Place> {
         "place",
     );
     add_place(&mut places, "Música", dirs::audio_dir(), "music", "place");
-    add_place(&mut places, "Vídeos", dirs::video_dir(), "videos", "place");
     #[cfg(target_os = "macos")]
-    add_place(
-        &mut places,
-        "Películas",
-        home.map(|path| path.join("Movies")),
-        "videos",
-        "place",
-    );
-    #[cfg(target_os = "linux")]
-    add_place(
-        &mut places,
-        "Vídeos",
-        home.map(|path| path.join("Videos")),
-        "videos",
-        "place",
-    );
+    {
+        add_place(
+            &mut places,
+            "Películas",
+            home.as_ref().map(|path| path.join("Movies")),
+            "videos",
+            "place",
+        );
+        add_place(
+            &mut places,
+            "Aplicaciones",
+            Some(PathBuf::from("/Applications")),
+            "apps",
+            "place",
+        );
+        add_place(
+            &mut places,
+            "En la nube",
+            home.as_ref().map(|path| path.join("Library/CloudStorage")),
+            "cloud",
+            "place",
+        );
+    }
+    #[cfg(not(target_os = "macos"))]
+    add_place(&mut places, "Vídeos", dirs::video_dir(), "videos", "place");
     add_place(
         &mut places,
         "Sistema de archivos",
@@ -86,6 +96,7 @@ pub fn get_places() -> Vec<Place> {
     places
 }
 
+#[cfg(target_os = "linux")]
 fn decode_mount_field(value: &str) -> String {
     value
         .replace("\\040", " ")
@@ -236,6 +247,102 @@ pub fn reveal_in_file_manager(path: String) -> Result<(), String> {
             .map(|_| ())
             .map_err(|e| format!("No se pudo abrir el gestor de archivos: {e}"));
     }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    return Err("No está disponible en este sistema.".into());
+}
+
+#[tauri::command]
+pub fn open_path(path: String) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    if fs::symlink_metadata(&target).is_err() {
+        return Err(format!("El elemento ya no existe: {path}"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return Command::new("open")
+            .arg(&target)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("No se pudo abrir el elemento: {e}"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return Command::new("xdg-open")
+            .arg(&target)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("No se pudo abrir el elemento: {e}"));
+    }
     #[allow(unreachable_code)]
-    Err("No está disponible en este sistema.".into())
+    Err("Abrir archivos no está disponible en este sistema.".into())
+}
+
+#[tauri::command]
+pub fn quick_look(path: String) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    if fs::symlink_metadata(&target).is_err() {
+        return Err(format!("El elemento ya no existe: {path}"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return Command::new("qlmanage")
+            .args(["-p", &target.to_string_lossy()])
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("No se pudo abrir Quick Look: {e}"));
+    }
+    #[allow(unreachable_code)]
+    Err("Quick Look solo está disponible en macOS.".into())
+}
+
+#[tauri::command]
+pub async fn search_spotlight(
+    root: String,
+    query: String,
+    show_hidden: bool,
+    max_results: Option<usize>,
+) -> Result<Vec<FileEntry>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        return tauri::async_runtime::spawn_blocking(move || {
+            let root_path = PathBuf::from(&root);
+            if !root_path.is_dir() {
+                return Err(format!("No es una carpeta accesible: {root}"));
+            }
+            let trimmed = query.trim();
+            if trimmed.is_empty() {
+                return Ok(Vec::new());
+            }
+            let limit = max_results.unwrap_or(2000).clamp(1, 5000);
+            let output = Command::new("mdfind")
+                .args(["-onlyin", &root, "-name", trimmed])
+                .output()
+                .map_err(|e| format!("No se pudo ejecutar Spotlight: {e}"))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(format!("Spotlight falló: {stderr}"));
+            }
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let mut results = Vec::new();
+            for line in stdout.lines() {
+                if results.len() >= limit {
+                    break;
+                }
+                let path = PathBuf::from(line);
+                if let Some(entry) = entry_from_path(&path) {
+                    if show_hidden || !entry.hidden {
+                        results.push(entry);
+                    }
+                }
+            }
+            Ok(results)
+        })
+        .await
+        .map_err(|e| format!("Error en tarea de Spotlight: {e}"))?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (root, query, show_hidden, max_results);
+        Err("Spotlight solo está disponible en macOS.".into())
+    }
 }

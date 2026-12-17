@@ -1,4 +1,5 @@
 import { invoke, isTauri, nativeDialog } from './js/bridge.js';
+import { computeBatchName } from './js/batch-rename.js';
 import { fileIcon, formatDate, formatSize, isPreviewable, isZip } from './js/format.js';
 import { makeTab, restoreTabs, saveTabs } from './js/tab-state.js';
 
@@ -8,23 +9,32 @@ const el = {
   loading: $('loading'), error: $('errorState'), errorMsg: $('errorMsg'), retry: $('btnRetry'),
   empty: $('emptyState'), emptyMessage: $('emptyMessage'), statusItems: $('statusItems'),
   statusSelected: $('statusSelected'), statusPath: $('statusPath'), search: $('searchInput'),
-  searchClear: $('searchClear'), searchScope: $('btnSearchScope'), places: $('placesList'),
-  volumes: $('volumesList'), favorites: $('favoritesList'), tabs: $('tabsList'),
+  searchClear: $('searchClear'), searchScope: $('btnSearchScope'), spotlight: $('btnSpotlight'),
+  places: $('placesList'), volumes: $('volumesList'), favorites: $('favoritesList'), tabs: $('tabsList'),
   ctxMenu: $('contextMenu'), modalOverlay: $('modalOverlay'), modalTitle: $('modalTitle'),
   modalDescription: $('modalDescription'), modalInput: $('modalInput'), modalConfirm: $('modalConfirm'),
   modalCancel: $('modalCancel'), propsOverlay: $('propsOverlay'), propsIcon: $('propsIcon'),
   propsName: $('propsName'), propsType: $('propsType'), propsGrid: $('propsGrid'),
   propsClose: $('propsClose'), previewOverlay: $('previewOverlay'), previewTitle: $('previewTitle'),
   previewContent: $('previewContent'), previewClose: $('previewClose'), toast: $('toast'),
+  batchOverlay: $('batchRenameOverlay'), batchFind: $('batchFind'), batchReplace: $('batchReplace'),
+  batchPrefix: $('batchPrefix'), batchSuffix: $('batchSuffix'), batchRegex: $('batchRegex'),
+  batchNumbering: $('batchNumbering'), batchPreview: $('batchPreview'),
+  batchCancel: $('batchCancel'), batchConfirm: $('batchConfirm'),
+  cmdOverlay: $('cmdOverlay'), cmdInput: $('cmdInput'), cmdList: $('cmdList'),
 };
 
 const state = {
   tabs: [], activeTabId: null, entries: [], filtered: [],
   showHidden: false, viewMode: localStorage.getItem('filesea.view') || 'list',
   sortBy: 'name', sortAsc: true, clipboard: null, favorites: [], places: [], volumes: [],
-  modalAction: null, modalTarget: null, modalParent: null, ctxTarget: null,
+  modalAction: null, modalTarget: null, modalParent: null, modalResolve: null, ctxTarget: null,
   searchTimer: null, searchRequest: 0, navigationRequest: 0, toastTimer: null, addressEditing: false,
+  spotlight: false, isMac: navigator.platform.toUpperCase().includes('MAC'),
+  batchTargets: [], cmdIndex: 0, cmdItems: [],
 };
+
+const isAppBundle = entry => Boolean(state.isMac && entry?.is_dir && entry.name.endsWith('.app'));
 
 const activeTab = () => state.tabs.find(tab => tab.id === state.activeTabId) || state.tabs[0];
 const currentPath = () => activeTab()?.path || '';
@@ -361,7 +371,8 @@ function handleItemClick(event, entry) {
   updateStatus();
 }
 function handleItemDblClick(entry) {
-  if (entry.is_dir) navigate(entry.path);
+  if (isAppBundle(entry)) openFile(entry.path);
+  else if (entry.is_dir) navigate(entry.path);
   else openFile(entry.path);
 }
 function refreshSelection() {
@@ -374,8 +385,14 @@ function refreshSelection() {
 }
 
 async function openFile(path) {
-  try { await invoke('plugin:shell|open', { path }); }
-  catch (err) { toast(`No se pudo abrir el archivo: ${errorText(err)}`, 4200); }
+  try { await invoke('open_path', { path }); }
+  catch (err) { toast(`No se pudo abrir el elemento: ${errorText(err)}`, 4200); }
+}
+
+async function openQuickLook(entry) {
+  if (!entry) return;
+  try { await invoke('quick_look', { path: entry.path }); }
+  catch (err) { toast(errorText(err), 4200); }
 }
 
 function updateToolbarButtons() {
@@ -413,7 +430,7 @@ function makeSidebarRow(place, { removable = false } = {}) {
   button.title = place.path;
   const icon = document.createElement('span');
   icon.className = 'sidebar-icon';
-  icon.textContent = ({ home:'⌂', desktop:'▣', documents:'▤', downloads:'↓', pictures:'▧', music:'♫', videos:'▷', drive:'▰' })[place.icon] || '📁';
+  icon.textContent = ({ home:'⌂', desktop:'▣', documents:'▤', downloads:'↓', pictures:'▧', music:'♫', videos:'▷', drive:'▰', apps:'⊞', cloud:'☁' })[place.icon] || '📁';
   const label = document.createElement('span');
   label.className = 'sidebar-label'; label.textContent = place.name;
   button.append(icon, label);
@@ -494,11 +511,14 @@ function openContextMenu(event, entry = null) {
   }
   const targets = getContextTargets(entry);
   const target = targets[0] || entry;
+  el.ctxMenu.querySelector('[data-action="open-package"]').hidden = !isAppBundle(target);
   el.ctxMenu.querySelector('[data-action="preview"]').hidden = !target || !isPreviewable(target);
+  el.ctxMenu.querySelector('[data-action="quick-look"]').hidden = !state.isMac || !target;
   el.ctxMenu.querySelector('[data-action="reveal"]').hidden = !target;
   el.ctxMenu.querySelector('[data-action="open-terminal"]').hidden = Boolean(target && !target.is_dir);
   el.ctxMenu.querySelector('[data-action="favorite"]').hidden = !target?.is_dir;
   el.ctxMenu.querySelector('[data-action="favorite"]').textContent = target && isFavorite(target.path) ? 'Quitar de Favoritos' : 'Añadir a Favoritos';
+  el.ctxMenu.querySelector('[data-action="rename"]').textContent = targets.length > 1 ? 'Renombrar elementos…' : 'Renombrar';
   el.ctxMenu.querySelector('[data-action="compress"]').hidden = !targets.length;
   el.ctxMenu.querySelector('[data-action="extract"]').hidden = !targets.some(isZip);
   el.ctxMenu.querySelectorAll('[data-action="open"], [data-action="copy"], [data-action="cut"], [data-action="duplicate"], [data-action="rename"], [data-action="trash"], [data-action="properties"]').forEach(item => item.classList.toggle('disabled', !targets.length));
@@ -530,10 +550,32 @@ async function pasteClipboard(destination = currentPath()) {
   else toast(success === 1 ? 'Elemento pegado' : `${success} elementos pegados`);
   await navigate(currentPath(), { push: false, preserveSearch: true });
 }
+function openConfirmModal(title, description, confirmLabel = 'Confirmar') {
+  return new Promise(resolve => {
+    state.modalAction = 'confirm';
+    state.modalTarget = null;
+    state.modalParent = null;
+    state.modalResolve = resolve;
+    el.modalTitle.textContent = title;
+    el.modalDescription.textContent = description;
+    el.modalInput.hidden = true;
+    el.modalConfirm.textContent = confirmLabel;
+    el.modalConfirm.disabled = false;
+    el.modalOverlay.hidden = false;
+    requestAnimationFrame(() => el.modalConfirm.focus());
+  });
+}
+
 async function trashEntries(entries) {
   if (!entries.length) return;
-  const names = entries.map(entry => entry.name).join('\n');
-  if (!window.confirm(`¿Mover a la papelera?\n\n${names}`)) return;
+  const previewNames = entries.slice(0, 6).map(entry => entry.name).join(', ');
+  const extra = entries.length > 6 ? ` y ${entries.length - 6} más` : '';
+  const confirmed = await openConfirmModal(
+    'Mover a la papelera',
+    `¿Mover ${entries.length === 1 ? `"${entries[0].name}"` : `${entries.length} elementos (${previewNames}${extra})`} a la papelera?`,
+    'Mover a la papelera',
+  );
+  if (!confirmed) return;
   let success = 0;
   const errors = [];
   for (const entry of entries) {
@@ -550,6 +592,7 @@ function openModal(action, target = null, parent = currentPath()) {
   state.modalAction = action;
   state.modalTarget = target;
   state.modalParent = parent;
+  state.modalResolve = null;
   const labels = {
     rename: ['Renombrar', target?.name || '', 'Escribe el nuevo nombre.'],
     'new-folder': ['Nueva carpeta', 'Nueva carpeta', 'Crea una carpeta en la ubicación actual.'],
@@ -558,16 +601,34 @@ function openModal(action, target = null, parent = currentPath()) {
   const [title, value, description] = labels[action] || ['Filesea', '', ''];
   el.modalTitle.textContent = title;
   el.modalDescription.textContent = description;
+  el.modalInput.hidden = false;
   el.modalInput.value = value;
+  el.modalConfirm.textContent = 'Aceptar';
+  el.modalConfirm.disabled = false;
   el.modalOverlay.hidden = false;
   requestAnimationFrame(() => { el.modalInput.focus(); el.modalInput.select(); });
 }
-function closeModal() { el.modalOverlay.hidden = true; state.modalAction = null; state.modalTarget = null; }
+function closeModal(confirmed = false) {
+  el.modalOverlay.hidden = true;
+  el.modalInput.hidden = false;
+  el.modalConfirm.disabled = false;
+  const resolve = state.modalResolve;
+  state.modalAction = null;
+  state.modalTarget = null;
+  state.modalResolve = null;
+  if (resolve) resolve(confirmed);
+}
 async function confirmModal() {
+  if (el.modalConfirm.disabled) return;
+  if (state.modalAction === 'confirm') {
+    closeModal(true);
+    return;
+  }
   const value = el.modalInput.value.trim();
   if (!value) return;
   const action = state.modalAction;
   const parent = state.modalParent;
+  el.modalConfirm.disabled = true;
   try {
     if (action === 'rename' && state.modalTarget) {
       await invoke('rename_entry', { path: state.modalTarget.path, newName: value });
@@ -580,10 +641,11 @@ async function confirmModal() {
       toast('Archivo ZIP creado');
     }
     activeTab().selected.clear();
-    closeModal();
+    closeModal(true);
     if (action === 'new-folder' && parent !== currentPath()) toast('Carpeta creada');
     else await navigate(currentPath(), { push: false, preserveSearch: true });
   } catch (err) { toast(errorText(err), 5000); }
+  finally { el.modalConfirm.disabled = false; }
 }
 
 async function showProperties(entry) {
@@ -678,10 +740,13 @@ async function extractEntries(entries) {
 async function runContextAction(action, target, targets) {
   switch (action) {
     case 'open':
+      if (target) handleItemDblClick(target);
+      break;
+    case 'open-package':
       if (target?.is_dir) await navigate(target.path);
-      else if (target) await openFile(target.path);
       break;
     case 'preview': if (target && isPreviewable(target)) await showPreview(target); break;
+    case 'quick-look': if (target) await openQuickLook(target); break;
     case 'reveal': if (target) try { await invoke('reveal_in_file_manager', { path: target.path }); } catch (err) { toast(errorText(err), 4500); } break;
     case 'open-terminal': {
       const directory = target?.is_dir ? target.path : currentPath();
@@ -695,7 +760,10 @@ async function runContextAction(action, target, targets) {
       for (const item of targets) try { await invoke('duplicate_entry', { path: item.path }); } catch (err) { toast(errorText(err), 4500); }
       await navigate(currentPath(), { push: false, preserveSearch: true });
       break;
-    case 'rename': if (target) openModal('rename', target); break;
+    case 'rename':
+      if (targets.length > 1) openBatchRename(targets);
+      else if (target) openModal('rename', target);
+      break;
     case 'favorite': if (target?.is_dir) await toggleFavorite(target.path); break;
     case 'compress': if (targets.length) await compressEntries(targets); break;
     case 'extract': await extractEntries(targets); break;
@@ -709,18 +777,20 @@ async function searchRecursively() {
   const tab = activeTab();
   const query = (tab?.searchQuery || '').trim();
   const request = ++state.searchRequest;
-  if (!tab || !tab.recursiveSearch || !query) {
+  const useRemote = tab?.recursiveSearch || (state.isMac && state.spotlight);
+  if (!tab || !useRemote || !query) {
     if (tab) tab.searchResults = null;
     applyFilter();
     return;
   }
   try {
-    const results = await invoke('search_recursive', { root: tab.path, query, showHidden: state.showHidden, maxResults: 3000 });
+    const command = state.isMac && state.spotlight ? 'search_spotlight' : 'search_recursive';
+    const results = await invoke(command, { root: tab.path, query, showHidden: state.showHidden, maxResults: 3000 });
     if (request !== state.searchRequest || tab !== activeTab()) return;
     tab.searchResults = results;
     applyFilter();
   } catch (err) {
-    if (request === state.searchRequest) { tab.searchResults = null; applyFilter(); toast(`La búsqueda recursiva falló: ${errorText(err)}`, 5000); }
+    if (request === state.searchRequest) { tab.searchResults = null; applyFilter(); toast(`La búsqueda falló: ${errorText(err)}`, 5000); }
   }
 }
 function updateSearch() {
@@ -729,10 +799,11 @@ function updateSearch() {
   state.searchRequest++;
   tab.searchQuery = el.search.value;
   tab.selected.clear();
-  tab.searchResults = tab.recursiveSearch && tab.searchQuery.trim() ? [] : null;
+  const useRemote = tab.recursiveSearch || (state.isMac && state.spotlight);
+  tab.searchResults = useRemote && tab.searchQuery.trim() ? [] : null;
   clearTimeout(state.searchTimer);
   applyFilter();
-  if (tab.recursiveSearch && tab.searchQuery.trim()) state.searchTimer = setTimeout(searchRecursively, 320);
+  if (useRemote && tab.searchQuery.trim()) state.searchTimer = setTimeout(searchRecursively, 320);
 }
 
 async function dropInternal(event, destination) {
@@ -753,7 +824,11 @@ function setupNativeDrop() {
     webview.onDragDropEvent(async event => {
       const payload = event.payload || {};
       if (payload.type !== 'drop' || !Array.isArray(payload.paths) || !payload.paths.length) return;
-      const target = document.elementFromPoint(payload.position?.x || 0, payload.position?.y || 0)?.closest('.file-item');
+      const rawX = payload.position?.x || 0;
+      const rawY = payload.position?.y || 0;
+      const dpr = window.devicePixelRatio || 1;
+      const hitAt = (x, y) => document.elementFromPoint(x, y)?.closest('.file-item');
+      const target = (dpr > 1 ? hitAt(rawX / dpr, rawY / dpr) : null) || hitAt(rawX, rawY);
       const destination = target?.dataset.isDir === 'true' ? target.dataset.path : currentPath();
       let copied = 0;
       for (const src of payload.paths) {
@@ -763,6 +838,139 @@ function setupNativeDrop() {
       if (copied) { toast(`${copied} elemento(s) copiado(s)`); await navigate(currentPath(), { push: false, preserveSearch: true }); }
     });
   } catch (_) { /* El arrastre nativo puede no estar disponible en algunas compilaciones. */ }
+}
+
+function openBatchRename(entries) {
+  state.batchTargets = entries;
+  el.batchFind.value = '';
+  el.batchReplace.value = '';
+  el.batchPrefix.value = '';
+  el.batchSuffix.value = '';
+  el.batchRegex.checked = false;
+  el.batchNumbering.checked = false;
+  el.batchConfirm.disabled = false;
+  el.batchOverlay.hidden = false;
+  renderBatchPreview();
+  requestAnimationFrame(() => el.batchFind.focus());
+}
+function closeBatchRename() {
+  el.batchOverlay.hidden = true;
+  state.batchTargets = [];
+}
+function getBatchOptions() {
+  return {
+    find: el.batchFind.value,
+    replace: el.batchReplace.value,
+    prefix: el.batchPrefix.value,
+    suffix: el.batchSuffix.value,
+    useRegex: el.batchRegex.checked,
+    numbering: el.batchNumbering.checked,
+  };
+}
+function renderBatchPreview() {
+  const options = getBatchOptions();
+  const total = state.batchTargets.length;
+  el.batchPreview.replaceChildren();
+  let regexError = false;
+  if (options.useRegex && options.find) {
+    try { new RegExp(options.find); } catch (_) { regexError = true; }
+  }
+  el.batchConfirm.disabled = regexError;
+  if (regexError) {
+    const li = document.createElement('li');
+    li.textContent = 'Expresión regular no válida.';
+    el.batchPreview.appendChild(li);
+    return;
+  }
+  state.batchTargets.forEach((entry, index) => {
+    const next = computeBatchName(entry, index, total, options);
+    const li = document.createElement('li');
+    const oldSpan = document.createElement('span'); oldSpan.className = 'batch-old'; oldSpan.textContent = entry.name;
+    const arrow = document.createElement('span'); arrow.className = 'batch-arrow'; arrow.textContent = '→';
+    const newSpan = document.createElement('span');
+    newSpan.className = `batch-new${next === entry.name ? ' unchanged' : ''}`;
+    newSpan.textContent = next;
+    li.append(oldSpan, arrow, newSpan);
+    el.batchPreview.appendChild(li);
+  });
+}
+async function confirmBatchRename() {
+  if (el.batchConfirm.disabled || !state.batchTargets.length) return;
+  const options = getBatchOptions();
+  const total = state.batchTargets.length;
+  const items = state.batchTargets.map((entry, index) => ({
+    path: entry.path,
+    newName: computeBatchName(entry, index, total, options),
+  }));
+  el.batchConfirm.disabled = true;
+  try {
+    await invoke('batch_rename', { items });
+    activeTab().selected.clear();
+    closeBatchRename();
+    await navigate(currentPath(), { push: false, preserveSearch: true });
+    toast(`${items.length} elementos renombrados`);
+  } catch (err) { toast(errorText(err), 5000); }
+  finally { el.batchConfirm.disabled = false; }
+}
+
+function buildCommands() {
+  const commands = [
+    { label: 'Nueva carpeta', hint: 'Crear en la ubicación actual', run: () => openModal('new-folder') },
+    { label: 'Nueva pestaña', hint: '⌘/Ctrl+T', run: () => createTab() },
+    { label: 'Ir a una ruta…', hint: '⌘/Ctrl+L', run: () => toggleAddressEditor() },
+    { label: 'Abrir terminal aquí', hint: currentPath(), run: () => invoke('open_terminal', { path: currentPath() }).catch(err => toast(errorText(err), 5000)) },
+    { label: state.showHidden ? 'Ocultar archivos ocultos' : 'Mostrar archivos ocultos', hint: '⌘/Ctrl+H', run: () => $('btnHidden').click() },
+    { label: 'Vista de lista', hint: '⌘/Ctrl+1', run: () => $('viewList').click() },
+    { label: 'Vista de iconos', hint: '⌘/Ctrl+2', run: () => $('viewGrid').click() },
+    { label: 'Actualizar carpeta', hint: 'F5', run: () => navigate(currentPath(), { push: false, preserveSearch: true }) },
+  ];
+  const selected = selectedEntries();
+  if (selected.length > 1) {
+    commands.unshift({ label: `Renombrar ${selected.length} elementos…`, hint: 'F2', run: () => openBatchRename(selected) });
+  } else if (selected.length === 1) {
+    commands.unshift({ label: `Renombrar "${selected[0].name}"`, hint: 'F2', run: () => openModal('rename', selected[0]) });
+    if (state.isMac) commands.unshift({ label: `Quick Look: ${selected[0].name}`, hint: '⌘Y', run: () => openQuickLook(selected[0]) });
+  }
+  for (const place of [...state.places, ...state.volumes]) {
+    commands.push({ label: `Ir a ${place.name}`, hint: place.path, run: () => navigate(place.path) });
+  }
+  for (const fav of state.favorites) {
+    commands.push({ label: `Favorito: ${tabTitle(fav)}`, hint: fav, run: () => navigate(fav) });
+  }
+  return commands;
+}
+function openCmdPalette() {
+  el.cmdInput.value = '';
+  state.cmdIndex = 0;
+  el.cmdOverlay.hidden = false;
+  renderCmdList();
+  requestAnimationFrame(() => el.cmdInput.focus());
+}
+function closeCmdPalette() { el.cmdOverlay.hidden = true; }
+function renderCmdList() {
+  const query = el.cmdInput.value.trim().toLocaleLowerCase();
+  const all = buildCommands();
+  state.cmdItems = query
+    ? all.filter(item => item.label.toLocaleLowerCase().includes(query) || item.hint.toLocaleLowerCase().includes(query))
+    : all;
+  if (state.cmdIndex >= state.cmdItems.length) state.cmdIndex = 0;
+  el.cmdList.replaceChildren();
+  if (!state.cmdItems.length) {
+    const empty = document.createElement('li');
+    empty.className = 'cmd-item'; empty.textContent = 'Sin coincidencias';
+    el.cmdList.appendChild(empty);
+    return;
+  }
+  state.cmdItems.forEach((item, index) => {
+    const li = document.createElement('li');
+    li.className = `cmd-item${index === state.cmdIndex ? ' active' : ''}`;
+    li.setAttribute('role', 'option');
+    const name = document.createElement('span'); name.textContent = item.label;
+    const hint = document.createElement('span'); hint.className = 'cmd-hint'; hint.textContent = item.hint;
+    li.append(name, hint);
+    li.addEventListener('click', () => { closeCmdPalette(); item.run(); });
+    el.cmdList.appendChild(li);
+  });
 }
 
 function toggleAddressEditor() {
@@ -799,6 +1007,14 @@ function setupEvents() {
     el.searchScope.setAttribute('aria-pressed', String(tab.recursiveSearch));
     updateSearch();
   });
+  el.spotlight.hidden = !state.isMac;
+  el.spotlight.addEventListener('click', () => {
+    state.spotlight = !state.spotlight;
+    el.spotlight.classList.toggle('active', state.spotlight);
+    el.spotlight.setAttribute('aria-pressed', String(state.spotlight));
+    updateSearch();
+  });
+  $('btnCmdPalette').addEventListener('click', openCmdPalette);
   document.querySelectorAll('.view-btn').forEach(button => button.addEventListener('click', () => {
     state.viewMode = button.dataset.view;
     localStorage.setItem('filesea.view', state.viewMode);
@@ -813,11 +1029,27 @@ function setupEvents() {
   });
   el.address.addEventListener('blur', () => { if (state.addressEditing) finishAddressEditor(false); });
   el.modalConfirm.addEventListener('click', confirmModal);
-  el.modalCancel.addEventListener('click', closeModal);
+  el.modalCancel.addEventListener('click', () => closeModal(false));
   el.modalInput.addEventListener('keydown', event => {
     if (event.key === 'Enter') confirmModal();
-    if (event.key === 'Escape') closeModal();
+    if (event.key === 'Escape') closeModal(false);
   });
+  [el.batchFind, el.batchReplace, el.batchPrefix, el.batchSuffix, el.batchRegex, el.batchNumbering]
+    .forEach(input => input.addEventListener('input', renderBatchPreview));
+  el.batchCancel.addEventListener('click', closeBatchRename);
+  el.batchConfirm.addEventListener('click', confirmBatchRename);
+  el.batchOverlay.addEventListener('click', event => { if (event.target === el.batchOverlay) closeBatchRename(); });
+  el.cmdInput.addEventListener('input', () => { state.cmdIndex = 0; renderCmdList(); });
+  el.cmdInput.addEventListener('keydown', event => {
+    if (event.key === 'ArrowDown' && state.cmdItems.length) {
+      event.preventDefault(); state.cmdIndex = (state.cmdIndex + 1) % state.cmdItems.length; renderCmdList();
+    } else if (event.key === 'ArrowUp' && state.cmdItems.length) {
+      event.preventDefault(); state.cmdIndex = (state.cmdIndex - 1 + state.cmdItems.length) % state.cmdItems.length; renderCmdList();
+    } else if (event.key === 'Enter' && state.cmdItems[state.cmdIndex]) {
+      event.preventDefault(); const item = state.cmdItems[state.cmdIndex]; closeCmdPalette(); item.run();
+    } else if (event.key === 'Escape') { event.preventDefault(); closeCmdPalette(); }
+  });
+  el.cmdOverlay.addEventListener('click', event => { if (event.target === el.cmdOverlay) closeCmdPalette(); });
   el.propsClose.addEventListener('click', () => { el.propsOverlay.hidden = true; });
   el.propsOverlay.addEventListener('click', event => { if (event.target === el.propsOverlay) el.propsOverlay.hidden = true; });
   el.previewClose.addEventListener('click', closePreview);
@@ -874,10 +1106,11 @@ function setupEvents() {
     const mod = event.metaKey || event.ctrlKey;
     const editing = event.target.matches('input, textarea, [contenteditable="true"]');
     if (event.key === 'Escape') {
-      closeContextMenu(); closeModal(); closePreview();
+      closeContextMenu(); closeModal(false); closePreview(); closeBatchRename(); closeCmdPalette();
       if (!el.propsOverlay.hidden) el.propsOverlay.hidden = true;
       return;
     }
+    if (mod && event.key.toLowerCase() === 'k') { event.preventDefault(); openCmdPalette(); return; }
     if (!editing && event.altKey && event.key === 'ArrowLeft') { event.preventDefault(); goBack(); return; }
     if (!editing && event.altKey && event.key === 'ArrowRight') { event.preventDefault(); goForward(); return; }
     if (!editing && event.altKey && event.key === 'ArrowUp') { event.preventDefault(); goUp(); return; }
@@ -913,8 +1146,13 @@ function setupEvents() {
     if ((event.key === 'Delete' || event.key === 'Backspace' && mod) && activeTab().selected.size) {
       event.preventDefault(); await trashEntries(selectedEntries());
     }
-    if (event.key === 'F2' && activeTab().selected.size === 1) {
-      const entry = selectedEntries()[0]; if (entry) openModal('rename', entry);
+    if (event.key === 'F2' && activeTab().selected.size) {
+      const selected = selectedEntries();
+      if (selected.length > 1) openBatchRename(selected);
+      else if (selected[0]) openModal('rename', selected[0]);
+    }
+    if (state.isMac && mod && event.key.toLowerCase() === 'y' && activeTab().selected.size === 1) {
+      const entry = selectedEntries()[0]; if (entry) { event.preventDefault(); await openQuickLook(entry); }
     }
     if (event.key === ' ' && activeTab().selected.size === 1) {
       const entry = selectedEntries()[0]; if (entry && isPreviewable(entry)) { event.preventDefault(); await showPreview(entry); }

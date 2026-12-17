@@ -88,8 +88,7 @@ fn add_source_to_zip(
     }
 }
 
-#[tauri::command]
-pub fn create_archive(sources: Vec<String>, destination: String) -> Result<String, String> {
+fn create_archive_sync(sources: Vec<String>, destination: String) -> Result<String, String> {
     if sources.is_empty() {
         return Err("Selecciona al menos un elemento para comprimir.".into());
     }
@@ -121,8 +120,7 @@ pub fn create_archive(sources: Vec<String>, destination: String) -> Result<Strin
     Ok(destination.to_string_lossy().into_owned())
 }
 
-#[tauri::command]
-pub fn extract_archive(source: String, destination_dir: String) -> Result<String, String> {
+fn extract_archive_sync(source: String, destination_dir: String) -> Result<String, String> {
     let source = PathBuf::from(source);
     let destination_dir = PathBuf::from(destination_dir);
     if !destination_dir.is_dir() {
@@ -184,6 +182,20 @@ pub fn extract_archive(source: String, destination_dir: String) -> Result<String
     ))
 }
 
+#[tauri::command]
+pub async fn create_archive(sources: Vec<String>, destination: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || create_archive_sync(sources, destination))
+        .await
+        .map_err(|e| format!("Error al crear el ZIP: {e}"))?
+}
+
+#[tauri::command]
+pub async fn extract_archive(source: String, destination_dir: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || extract_archive_sync(source, destination_dir))
+        .await
+        .map_err(|e| format!("Error al extraer el ZIP: {e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,12 +223,12 @@ mod tests {
         fs::write(source.join("hello.txt"), "hello from Filesea").unwrap();
         let archive = root.join("sample.zip");
 
-        create_archive(
+        create_archive_sync(
             vec![source.to_string_lossy().into_owned()],
             archive.to_string_lossy().into_owned(),
         )
         .unwrap();
-        extract_archive(
+        extract_archive_sync(
             archive.to_string_lossy().into_owned(),
             extracted.to_string_lossy().into_owned(),
         )
@@ -237,7 +249,7 @@ mod tests {
         fs::write(&first, "one").unwrap();
         fs::write(&second, "two").unwrap();
         let archive = root.join("selection.zip");
-        create_archive(
+        create_archive_sync(
             vec![
                 first.to_string_lossy().into_owned(),
                 second.to_string_lossy().into_owned(),
@@ -265,7 +277,7 @@ mod tests {
             writer.write_all(b"unsafe").unwrap();
             writer.finish().unwrap();
         }
-        assert!(extract_archive(
+        assert!(extract_archive_sync(
             archive_path.to_string_lossy().into_owned(),
             extracted.to_string_lossy().into_owned()
         )
@@ -293,7 +305,7 @@ mod tests {
             writer.write_all(b"unsafe").unwrap();
             writer.finish().unwrap();
         }
-        assert!(extract_archive(
+        assert!(extract_archive_sync(
             archive_path.to_string_lossy().into_owned(),
             extracted.to_string_lossy().into_owned()
         )

@@ -166,8 +166,7 @@ fn remove_node(path: &Path) -> Result<(), String> {
     }
 }
 
-#[tauri::command]
-pub fn list_directory(path: String, show_hidden: bool) -> Result<DirContents, String> {
+fn list_directory_sync(path: String, show_hidden: bool) -> Result<DirContents, String> {
     let dir = PathBuf::from(&path);
     ensure_directory(&dir)?;
     let mut entries = Vec::new();
@@ -190,6 +189,13 @@ pub fn list_directory(path: String, show_hidden: bool) -> Result<DirContents, St
         entries,
         parent,
     })
+}
+
+#[tauri::command]
+pub async fn list_directory(path: String, show_hidden: bool) -> Result<DirContents, String> {
+    tauri::async_runtime::spawn_blocking(move || list_directory_sync(path, show_hidden))
+        .await
+        .map_err(|e| format!("Error al listar la carpeta: {e}"))?
 }
 
 #[tauri::command]
@@ -232,8 +238,7 @@ pub fn trash_entry(path: String) -> Result<(), String> {
     trash::delete(&path).map_err(|e| format!("No se pudo mover a la papelera: {e}"))
 }
 
-#[tauri::command]
-pub fn copy_entry(src: String, dest_dir: String) -> Result<String, String> {
+fn copy_entry_sync(src: String, dest_dir: String) -> Result<String, String> {
     let source = PathBuf::from(&src);
     let dest_dir = PathBuf::from(&dest_dir);
     if fs::symlink_metadata(&source).is_err() {
@@ -253,7 +258,13 @@ pub fn copy_entry(src: String, dest_dir: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn move_entry(src: String, dest_dir: String) -> Result<String, String> {
+pub async fn copy_entry(src: String, dest_dir: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || copy_entry_sync(src, dest_dir))
+        .await
+        .map_err(|e| format!("Error al copiar: {e}"))?
+}
+
+fn move_entry_sync(src: String, dest_dir: String) -> Result<String, String> {
     let source = PathBuf::from(&src);
     let dest_dir = PathBuf::from(&dest_dir);
     if fs::symlink_metadata(&source).is_err() {
@@ -264,7 +275,6 @@ pub fn move_entry(src: String, dest_dir: String) -> Result<String, String> {
     if meta.is_dir() && !meta.file_type().is_symlink() {
         ensure_not_inside_source(&source, &dest_dir)?;
     }
-    let dest = unique_destination(&dest_dir, &source)?;
     if source
         .parent()
         .map(fs::canonicalize)
@@ -275,6 +285,7 @@ pub fn move_entry(src: String, dest_dir: String) -> Result<String, String> {
     {
         return Ok(display_path(&source));
     }
+    let dest = unique_destination(&dest_dir, &source)?;
     match fs::rename(&source, &dest) {
         Ok(()) => Ok(display_path(&dest)),
         Err(error) if error.raw_os_error() == Some(18) => {
@@ -290,12 +301,23 @@ pub fn move_entry(src: String, dest_dir: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn duplicate_entry(path: String) -> Result<String, String> {
-    let source = PathBuf::from(path);
-    let parent = source
-        .parent()
-        .ok_or_else(|| "La ruta no tiene carpeta contenedora.".to_string())?;
-    copy_entry(display_path(&source), display_path(parent))
+pub async fn move_entry(src: String, dest_dir: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || move_entry_sync(src, dest_dir))
+        .await
+        .map_err(|e| format!("Error al mover: {e}"))?
+}
+
+#[tauri::command]
+pub async fn duplicate_entry(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let source = PathBuf::from(path);
+        let parent = source
+            .parent()
+            .ok_or_else(|| "La ruta no tiene carpeta contenedora.".to_string())?;
+        copy_entry_sync(display_path(&source), display_path(parent))
+    })
+    .await
+    .map_err(|e| format!("Error al duplicar: {e}"))?
 }
 
 #[tauri::command]
@@ -322,12 +344,16 @@ fn directory_size(path: &Path) -> u64 {
 }
 
 #[tauri::command]
-pub fn calculate_size(path: String) -> Result<u64, String> {
-    let path = PathBuf::from(path);
-    if fs::symlink_metadata(&path).is_err() {
-        return Err("El elemento ya no existe.".into());
-    }
-    Ok(directory_size(&path))
+pub async fn calculate_size(path: String) -> Result<u64, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = PathBuf::from(path);
+        if fs::symlink_metadata(&path).is_err() {
+            return Err("El elemento ya no existe.".into());
+        }
+        Ok(directory_size(&path))
+    })
+    .await
+    .map_err(|e| format!("Error al calcular el tamaño: {e}"))?
 }
 
 fn search_in(
@@ -362,22 +388,26 @@ fn search_in(
 }
 
 #[tauri::command]
-pub fn search_recursive(
+pub async fn search_recursive(
     root: String,
     query: String,
     show_hidden: bool,
     max_results: Option<usize>,
 ) -> Result<Vec<FileEntry>, String> {
-    let root = PathBuf::from(root);
-    ensure_directory(&root)?;
-    let query = query.trim().to_lowercase();
-    if query.is_empty() {
-        return Ok(Vec::new());
-    }
-    let max = max_results.unwrap_or(2000).clamp(1, 10_000);
-    let mut results = Vec::new();
-    search_in(&root, &query, show_hidden, 0, max, &mut results);
-    Ok(results)
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = PathBuf::from(root);
+        ensure_directory(&root)?;
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let max = max_results.unwrap_or(2000).clamp(1, 10_000);
+        let mut results = Vec::new();
+        search_in(&root, &query, show_hidden, 0, max, &mut results);
+        Ok(results)
+    })
+    .await
+    .map_err(|e| format!("Error en la búsqueda: {e}"))?
 }
 
 fn mime_type(extension: &str) -> &'static str {
@@ -400,8 +430,7 @@ fn mime_type(extension: &str) -> &'static str {
     }
 }
 
-#[tauri::command]
-pub fn read_preview(path: String) -> Result<Preview, String> {
+fn read_preview_sync(path: String) -> Result<Preview, String> {
     const TEXT_LIMIT: usize = 512 * 1024;
     const MEDIA_LIMIT: u64 = 15 * 1024 * 1024;
     let path = PathBuf::from(path);
@@ -452,6 +481,80 @@ pub fn read_preview(path: String) -> Result<Preview, String> {
     })
 }
 
+#[tauri::command]
+pub async fn read_preview(path: String) -> Result<Preview, String> {
+    tauri::async_runtime::spawn_blocking(move || read_preview_sync(path))
+        .await
+        .map_err(|e| format!("Error al leer la vista previa: {e}"))?
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchRenameItem {
+    pub path: String,
+    pub new_name: String,
+}
+
+fn batch_rename_sync(items: Vec<BatchRenameItem>) -> Result<Vec<String>, String> {
+    use std::collections::HashSet;
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut seen_targets = HashSet::new();
+    let mut sources_set = HashSet::new();
+    let mut plan = Vec::with_capacity(items.len());
+
+    for item in &items {
+        validate_name(&item.new_name)?;
+        let old = PathBuf::from(&item.path);
+        if fs::symlink_metadata(&old).is_err() {
+            return Err(format!("El elemento ya no existe: {}", item.path));
+        }
+        let parent = old
+            .parent()
+            .ok_or_else(|| format!("No se puede renombrar esta ruta: {}", item.path))?;
+        let new = parent.join(&item.new_name);
+        if !seen_targets.insert(new.clone()) {
+            return Err(format!(
+                "Nombre duplicado en el lote: {}",
+                item.new_name
+            ));
+        }
+        sources_set.insert(old.clone());
+        plan.push((old, new));
+    }
+
+    for (old, new) in &plan {
+        if old != new
+            && !sources_set.contains(new)
+            && (new.exists() || fs::symlink_metadata(new).is_ok())
+        {
+            return Err(format!(
+                "Ya existe un archivo o carpeta con ese nombre: {}",
+                display_path(new)
+            ));
+        }
+    }
+
+    let mut renamed = Vec::with_capacity(plan.len());
+    for (old, new) in plan {
+        if old == new {
+            renamed.push(display_path(&old));
+            continue;
+        }
+        fs::rename(&old, &new).map_err(|e| format!("No se pudo renombrar: {e}"))?;
+        renamed.push(display_path(&new));
+    }
+    Ok(renamed)
+}
+
+#[tauri::command]
+pub async fn batch_rename(items: Vec<BatchRenameItem>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || batch_rename_sync(items))
+        .await
+        .map_err(|e| format!("Error en el renombrado masivo: {e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,7 +588,7 @@ mod tests {
         fs::write(source_dir.join("notes.txt"), "source data").unwrap();
         fs::write(destination_dir.join("notes.txt"), "existing data").unwrap();
 
-        let copied = copy_entry(
+        let copied = copy_entry_sync(
             source_dir.join("notes.txt").to_string_lossy().into_owned(),
             destination_dir.to_string_lossy().into_owned(),
         )
@@ -496,6 +599,45 @@ mod tests {
             "existing data"
         );
         assert_eq!(fs::read_to_string(copied).unwrap(), "source data");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn batch_rename_rejects_duplicates_before_mutating() {
+        let root = test_dir();
+        let a = root.join("a.txt");
+        let b = root.join("b.txt");
+        fs::write(&a, "1").unwrap();
+        fs::write(&b, "2").unwrap();
+
+        let err = batch_rename_sync(vec![
+            BatchRenameItem {
+                path: a.to_string_lossy().into_owned(),
+                new_name: "same.txt".into(),
+            },
+            BatchRenameItem {
+                path: b.to_string_lossy().into_owned(),
+                new_name: "same.txt".into(),
+            },
+        ])
+        .unwrap_err();
+        assert!(err.contains("duplicado"));
+        assert!(a.exists() && b.exists());
+
+        let ok = batch_rename_sync(vec![
+            BatchRenameItem {
+                path: a.to_string_lossy().into_owned(),
+                new_name: "item-1.txt".into(),
+            },
+            BatchRenameItem {
+                path: b.to_string_lossy().into_owned(),
+                new_name: "item-2.txt".into(),
+            },
+        ])
+        .unwrap();
+        assert_eq!(ok.len(), 2);
+        assert!(root.join("item-1.txt").exists());
+        assert!(root.join("item-2.txt").exists());
         let _ = fs::remove_dir_all(root);
     }
 }
