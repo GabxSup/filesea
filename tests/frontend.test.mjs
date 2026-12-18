@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { computeBatchName } from '../src/js/batch-rename.js';
+import { pastePaths } from '../src/js/clipboard.js';
 import { escapeHtml, fileIcon, formatDate, formatSize, isPreviewable } from '../src/js/format.js';
 import { makeTab, restoreTabs, saveTabs } from '../src/js/tab-state.js';
 
@@ -106,4 +107,39 @@ test('computes batch rename previews preserving extensions and numbering', () =>
     computeBatchName(folder, 1, 2, { find: '^Pro', replace: 'App', useRegex: true }),
     'Appyecto',
   );
+});
+
+test('keeps failed cut paths available after a partial paste', async () => {
+  const calls = [];
+  const result = await pastePaths(
+    ['/source/first.txt', '/source/locked.txt', '/source/nested'],
+    'cut',
+    '/destination',
+    async (command, args) => {
+      calls.push({ command, args });
+      if (args.src.endsWith('locked.txt')) throw new Error('Permission denied');
+    },
+  );
+
+  assert.equal(result.success, 2);
+  assert.deepEqual(result.remaining, ['/source/locked.txt']);
+  assert.deepEqual(result.errors, [
+    { path: '/source/locked.txt', reason: 'Permission denied' },
+  ]);
+  assert.equal(calls.length, 3);
+});
+
+test('retains a cut path rejected for pasting into itself', async () => {
+  const result = await pastePaths(
+    ['/source'],
+    'cut',
+    '/source/child',
+    async () => assert.fail('must not attempt the move'),
+  );
+
+  assert.equal(result.success, 0);
+  assert.deepEqual(result.remaining, ['/source']);
+  assert.deepEqual(result.errors, [
+    { path: '/source', reason: 'no se puede pegar dentro de sí mismo' },
+  ]);
 });
