@@ -1,5 +1,6 @@
 import { invoke, isTauri, nativeDialog } from './js/bridge.js';
 import { computeBatchName } from './js/batch-rename.js';
+import { pastePaths } from './js/clipboard.js';
 import { fileIcon, formatDate, formatSize, isPreviewable, isZip } from './js/format.js';
 import { makeTab, restoreTabs, saveTabs } from './js/tab-state.js';
 
@@ -531,22 +532,22 @@ function openContextMenu(event, entry = null) {
 function closeContextMenu() { el.ctxMenu.hidden = true; state.ctxTarget = null; }
 
 async function pasteClipboard(destination = currentPath()) {
-  if (!state.clipboard?.paths?.length) return;
-  let success = 0;
-  const errors = [];
-  for (const src of state.clipboard.paths) {
-    if (src === destination || destination.startsWith(`${src.replace(/\/+$/, '')}/`)) {
-      errors.push(`${tabTitle(src)} no se puede pegar dentro de sí mismo`);
-      continue;
-    }
-    try {
-      if (state.clipboard.action === 'cut') await invoke('move_entry', { src, destDir: destination });
-      else await invoke('copy_entry', { src, destDir: destination });
-      success++;
-    } catch (err) { errors.push(`${tabTitle(src)}: ${errorText(err)}`); }
+  const clipboard = state.clipboard;
+  if (!clipboard?.paths?.length) return;
+  const { success, errors, remaining } = await pastePaths(
+    clipboard.paths,
+    clipboard.action,
+    destination,
+    invoke,
+  );
+  if (clipboard.action === 'cut' && state.clipboard === clipboard) {
+    if (remaining.length) clipboard.paths = remaining;
+    else state.clipboard = null;
   }
-  if (state.clipboard.action === 'cut' && success) state.clipboard = null;
-  if (errors.length) toast(`Se completaron ${success}; ${errors.join(' · ')}`, 6000);
+  if (errors.length) {
+    const details = errors.map(({ path, reason }) => `${tabTitle(path)}: ${reason}`);
+    toast(`Se completaron ${success}; ${details.join(' · ')}`, 6000);
+  }
   else toast(success === 1 ? 'Elemento pegado' : `${success} elementos pegados`);
   await navigate(currentPath(), { push: false, preserveSearch: true });
 }
