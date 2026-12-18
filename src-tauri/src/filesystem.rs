@@ -501,7 +501,6 @@ fn batch_rename_sync(items: Vec<BatchRenameItem>) -> Result<Vec<String>, String>
         return Ok(Vec::new());
     }
     let mut seen_targets = HashSet::new();
-    let mut sources_set = HashSet::new();
     let mut plan = Vec::with_capacity(items.len());
 
     for item in &items {
@@ -515,20 +514,13 @@ fn batch_rename_sync(items: Vec<BatchRenameItem>) -> Result<Vec<String>, String>
             .ok_or_else(|| format!("No se puede renombrar esta ruta: {}", item.path))?;
         let new = parent.join(&item.new_name);
         if !seen_targets.insert(new.clone()) {
-            return Err(format!(
-                "Nombre duplicado en el lote: {}",
-                item.new_name
-            ));
+            return Err(format!("Nombre duplicado en el lote: {}", item.new_name));
         }
-        sources_set.insert(old.clone());
         plan.push((old, new));
     }
 
     for (old, new) in &plan {
-        if old != new
-            && !sources_set.contains(new)
-            && (new.exists() || fs::symlink_metadata(new).is_ok())
-        {
+        if old != new && (new.exists() || fs::symlink_metadata(new).is_ok()) {
             return Err(format!(
                 "Ya existe un archivo o carpeta con ese nombre: {}",
                 display_path(new)
@@ -638,6 +630,31 @@ mod tests {
         assert_eq!(ok.len(), 2);
         assert!(root.join("item-1.txt").exists());
         assert!(root.join("item-2.txt").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn batch_rename_does_not_overwrite_another_selected_source() {
+        let root = test_dir();
+        let a = root.join("a.txt");
+        let b = root.join("b.txt");
+        fs::write(&a, "contents of a").unwrap();
+        fs::write(&b, "contents of b").unwrap();
+
+        assert!(batch_rename_sync(vec![
+            BatchRenameItem {
+                path: a.to_string_lossy().into_owned(),
+                new_name: "b.txt".into(),
+            },
+            BatchRenameItem {
+                path: b.to_string_lossy().into_owned(),
+                new_name: "a.txt".into(),
+            },
+        ])
+        .is_err());
+
+        assert_eq!(fs::read_to_string(&a).unwrap(), "contents of a");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "contents of b");
         let _ = fs::remove_dir_all(root);
     }
 }
