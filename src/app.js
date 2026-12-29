@@ -73,6 +73,11 @@ async function navigate(path, { push = true, preserveSearch = false } = {}) {
     const result = await invoke('list_directory', { path, showHidden: state.showHidden });
     if (request !== state.navigationRequest || tab !== activeTab()) return false;
     const previousPath = tab.path;
+    const pathChanged = result.path !== previousPath;
+    if (pathChanged) {
+      state.searchRequest++;
+      clearTimeout(state.searchTimer);
+    }
     tab.path = result.path;
     tab.title = tabTitle(result.path);
     state.entries = result.entries;
@@ -85,12 +90,14 @@ async function navigate(path, { push = true, preserveSearch = false } = {}) {
       tab.history = [result.path];
       tab.historyIndex = 0;
     }
-    if (!preserveSearch && previousPath !== result.path) {
+    if (!preserveSearch && pathChanged) {
       tab.searchQuery = '';
       tab.searchResults = null;
       el.search.value = '';
     }
-    const rerunSearch = preserveSearch && tab.recursiveSearch && Boolean(tab.searchQuery.trim());
+    const rerunSearch = preserveSearch
+      && (tab.recursiveSearch || (state.isMac && state.spotlight))
+      && Boolean(tab.searchQuery.trim());
     if (rerunSearch) tab.searchResults = null;
     renderAll();
     persistSession();
